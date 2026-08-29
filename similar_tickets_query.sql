@@ -1,6 +1,13 @@
 -- Q1.3 — semantically similar, UNRESOLVED tickets at properties whose
 -- lease expires in the next 60 days.
 --
+-- ID format note: ticket IDs here ('t-1001', ...) are the RAW business
+-- ticket_ids, assumed NOT to be in the format of the ingestion function's
+-- _vector_id() (a sha256 hash). That hash is only the vector store's
+-- internal row key for idempotent upserts; the raw ticket_id travels in
+-- each vector's metadata, and that's what the search returns and what
+-- joins against maintenance_tickets.ticket_id below.
+--
 -- Two versions on purpose:
 --
 --   Query A answers the brief exactly as worded: "assuming your vector
@@ -39,7 +46,10 @@
 --         top_k=50,                    # over-fetch: long tickets = several chunks
 --         filter={"resolved": False},  # metadata filter at search time
 --     )
---     # hits, ranked best-first, one row per CHUNK:
+--     # hits, ranked best-first, one row per CHUNK. Note: each hit's row
+--     # KEY is the sha256 from _vector_id() — that's only the store's
+--     # idempotent upsert key. The join key used here is the raw
+--     # ticket_id carried in the hit's metadata:
 --     #   [{"ticket_id": "t-1001", "chunk_index": 0, "score": 0.91},
 --     #    {"ticket_id": "t-1042", "chunk_index": 2, "score": 0.87}, ...]
 --     # keep each ticket's best-scoring chunk, then enumerate:
