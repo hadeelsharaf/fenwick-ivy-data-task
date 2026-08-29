@@ -59,6 +59,20 @@ CREATE TABLE maintenance_tickets (
     resolved     boolean NOT NULL DEFAULT false,
     updated_at   timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE ticket_embeddings (
+    vector_id    text PRIMARY KEY,              -- sha256(ticket_id:chunk_index), see ingest_ticket.py
+    ticket_id    text NOT NULL REFERENCES maintenance_tickets(ticket_id) ON DELETE CASCADE,
+    chunk_index  int  NOT NULL,
+    embedding    vector(1536) NOT NULL,         -- dimension of the chosen embedding model
+    UNIQUE (ticket_id, chunk_index)
+);
+
+-- Approximate-nearest-neighbor index; `ORDER BY embedding <=> $q LIMIT k`
+-- queries are answered from this instead of scanning every vector.
+CREATE INDEX ON ticket_embeddings USING hnsw (embedding vector_cosine_ops);
 ```
 
 ### Governance note (unprompted, because it matters here)
