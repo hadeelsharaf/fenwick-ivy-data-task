@@ -1,0 +1,7 @@
+# Local-only prep material — not part of the submission
+LOOM_SCRIPT.md
+
+# Python
+__pycache__/
+*.pyc
+.venv/

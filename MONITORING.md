@@ -1,0 +1,28 @@
+# Monitoring — catching this class of bug automatically
+
+Both symptoms (duplicates, stale results) are silent by nature: nothing
+throws an error, they just slowly degrade what agents see. So the checks
+below are scheduled jobs, not exception handlers.
+
+1. **Duplicate-rate check** (daily)
+   Compare `COUNT(DISTINCT ticket_id)` to `COUNT(*)` in the vector store.
+   Any ratio above 1.0 means something is minting more than one vector per
+   ticket — alert immediately, this should never happen with deterministic
+   IDs. This check would have caught the original bug on day one.
+
+2. **Stale-hit check** (daily)
+   Sample N tickets marked `resolved = true` in the source-of-truth
+   Postgres table and confirm their vector metadata agrees. Any mismatch
+   means a resolution event didn't propagate — alert with the offending
+   ticket_ids so it's a two-minute fix, not a client-reported ticket.
+
+3. **Idempotency test** (CI, on every change to the ingestion path)
+   Ingest the same synthetic ticket twice, assert exactly one vector row
+   exists afterward with the same ID both times. Cheap, fast, and turns
+   this specific regression class into something that fails a PR instead
+   of shipping to production.
+
+4. **Freshness lag** (daily)
+   Track the gap between a ticket's `updated_at` in Postgres and its
+   `updated_at` in vector metadata. A growing lag means re-ingestion is
+   falling behind or silently failing somewhere in the pipeline.

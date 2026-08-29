@@ -1,0 +1,52 @@
+# Data Architecture — Ivy (Ops Assistant)
+
+## TL;DR
+
+Split storage by how stable the shape of the data is, not by which system is trendiest:
+
+| Data | Where | Why |
+|---|---|---|
+| Property / tenant / lease records (fields every agency has) | Postgres, fixed relational schema | Queryable, joinable, enforces referential integrity, supports compliance/audit needs |
+| Per-agency variable fields (whatever each legacy system happens to export) | Postgres, `JSONB` column FK'd to the core entity | Flexible like a document store, but still lives next to — and can be indexed against — the structured data |
+| Maintenance ticket text for semantic search | Postgres + `pgvector` extension | One less system to run at this stage; upgrade path to a dedicated vector DB stays open |
+
+## Why not "one JSON-blob collection, no fixed schema"
+
+It's a reasonable zero-to-one shortcut — no migration ever blocks onboarding a new agency — but it breaks down fast for what Ivy actually needs to do:
+
+- **No queryable schema.** "Properties with leases expiring in 60 days" becomes an application-side scan-and-parse of every document instead of an indexed `WHERE` clause. That cost grows linearly with every agency you onboard.
+- **No referential integrity.** Nothing stops a ticket pointing at a tenant or lease that doesn't exist, or a lease surviving after its property is deleted. In a compliance-heavy domain (tenant PII, lease terms), that's not just messy — it's a liability.
+- **Joins become application logic.** Connecting ticket embeddings to lease status — exactly what's asked for in Q1.3 — turns into fetch-everything-then-join-in-Python instead of one SQL query. That's slower, harder to test, and harder to reason about at 3am.
+- **Access control and audit get harder.** Property management data includes tenant PII. Field- or row-level access control (and audit trails) is native to Postgres (row-level security, column grants) and awkward to bolt onto a schemaless blob store.
+- **Cost at scale.** No index selectivity means full-document scans as the collection grows — it's cheap on day one and expensive by month twelve, which is exactly when you can least afford to replatform.
+
+The one thing it gets right — never blocking onboarding on a schema migration — is exactly what the `JSONB` column preserves, without giving up the rest.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    A[Agency legacy export] --> B[Per-agency adapter\nnormalize + validate]
+    B --> C[(Postgres — core tables\nagencies / properties / tenants / leases)]
+    B --> D[(Postgres — agency_raw JSONB\nGIN indexed, FK to core entity)]
+    B --> E[Maintenance ticket text]
+    E --> F[Chunk + embed]
+    F --> G[(Postgres + pgvector\nticket_embeddings)]
+    G -- similarity search --> H[Ivy query layer]
+    C -- lease / property join --> H
+    D -- agency-specific fields --> H
+    H --> I[Agent-facing UI]
+```
+
+- **Core tables** hold the ~20% of fields every agency shares (property address, tenant, lease start/end, rent). This is what powers the lease-expiry join.
+- **`agency_raw` JSONB** absorbs whatever a given legacy system exports that doesn't map cleanly yet — indexed with a GIN index so it's still queryable, and foreign-keyed to a real `property_id`/`tenant_id` so it can't float free of the structured data. As patterns repeat across agencies, fields graduate from JSONB into real columns — a normal, low-drama migration instead of a system rewrite.
+- **`pgvector`** keeps embeddings in the same database as the structured data. That means the SQL in Q1.3 is one query, not an app-layer merge of two systems. It also means one fewer piece of infrastructure to run, patch, and pay for as the first (and only) data hire.
+
+### Governance note (unprompted, because it matters here)
+Property/tenant data is PII, and lease terms carry legal weight. From day one: row-level security on tenant-facing tables, no raw tenant PII in embedding metadata (ticket text can reference a unit number, not a tenant name), and an audit log on any read of tenant contact info. This is cheap to build in now and expensive to retrofit once agencies expect a security questionnaire answered.
+
+## The one piece I would *not* build yet
+
+**A dedicated, standalone vector database.** `pgvector` inside the existing Postgres instance covers ticket-scale semantic search comfortably up to a few million vectors with acceptable latency for an internal ops tool — and it means zero new infrastructure, zero new failure mode, and one connection string for the whole team to reason about.
+
+I'd revisit this when either (a) vector query volume/QPS starts measurably competing with transactional Postgres load, or (b) the corpus grows past the range where `pgvector`'s HNSW/IVFFlat indexes stay fast (rule of thumb: tens of millions of vectors, or sub-50ms latency at high concurrent QPS). Until then, the interim workaround — pgvector, watched via the same monitoring as the rest of Postgres — is the pragmatic call for a one-person data team with three months of runway before the next hire.
