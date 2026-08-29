@@ -13,25 +13,6 @@
 | `MONITORING.md` | Q2.3 — checks to catch this class of bug automatically |
 | `SLACK_UPDATE.md` | Q2.4 — founder-facing update |
 
-## Running it
-
-The embedding call and vector store client (`get_embedding`, `vector_db`)
-are stubbed per the brief — swap in a real embedding provider (e.g. Azure
-OpenAI or OpenAI) and a `pgvector`-backed client to run end to end:
-
-```bash
-pip install psycopg2-binary pgvector
-```
-
-```python
-from ingest_ticket import ingest_ticket
-
-ingest_ticket(vector_db, ticket_id="t-1001", text="Leak under kitchen sink...",
-              property_id="p-42", lease_id="l-7", resolved=False)
-```
-
-`similar_tickets_query.sql` assumes `maintenance_tickets` and `leases`
-tables exist per the schema in `ARCHITECTURE.md`, and that the application
-layer has already run a vector similarity search and materialized its
-ranked results into the `ranked_matches` CTE (shown here as static
-`VALUES` for a runnable example).
+`python ingest_ticket.py` runs a self-contained demo (in-memory vector store,
+fake embeddings — swap in a real embedding provider and a `pgvector`-backed
+client for production). Schema DDL for the SQL query lives in `ARCHITECTURE.md`.

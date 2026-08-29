@@ -26,12 +26,12 @@ The one thing it gets right — never blocking onboarding on a schema migration 
 
 ```mermaid
 flowchart TB
-    A[Agency legacy export] --> B[Per-agency adapter\nnormalize + validate]
-    B --> C[(Postgres — core tables\nagencies / properties / tenants / leases)]
-    B --> D[(Postgres — agency_raw JSONB\nGIN indexed, FK to core entity)]
+    A[Agency legacy export] --> B[Per-agency adapter<br/>normalize + validate]
+    B --> C[(Postgres — core tables<br/>agencies / properties / tenants / leases)]
+    B --> D[(Postgres — agency_raw JSONB<br/>GIN indexed, FK to core entity)]
     B --> E[Maintenance ticket text]
     E --> F[Chunk + embed]
-    F --> G[(Postgres + pgvector\nticket_embeddings)]
+    F --> G[(Postgres + pgvector<br/>ticket_embeddings)]
     G -- similarity search --> H[Ivy query layer]
     C -- lease / property join --> H
     D -- agency-specific fields --> H
@@ -42,14 +42,33 @@ flowchart TB
 - **`agency_raw` JSONB** absorbs whatever a given legacy system exports that doesn't map cleanly yet — indexed with a GIN index so it's still queryable, and foreign-keyed to a real `property_id`/`tenant_id` so it can't float free of the structured data. As patterns repeat across agencies, fields graduate from JSONB into real columns — a normal, low-drama migration instead of a system rewrite.
 - **`pgvector`** keeps embeddings in the same database as the structured data. That means the SQL in Q1.3 is one query, not an app-layer merge of two systems. It also means one fewer piece of infrastructure to run, patch, and pay for as the first (and only) data hire.
 
+### Minimal DDL (what `similar_tickets_query.sql` assumes)
+
+```sql
+CREATE TABLE leases (
+    lease_id        text PRIMARY KEY,
+    property_id     text NOT NULL,              -- FK -> properties
+    lease_end_date  date NOT NULL
+);
+
+CREATE TABLE maintenance_tickets (
+    ticket_id    text PRIMARY KEY,
+    property_id  text NOT NULL,                 -- FK -> properties
+    lease_id     text REFERENCES leases(lease_id),  -- nullable: not every ticket maps to one lease
+    text         text NOT NULL,
+    resolved     boolean NOT NULL DEFAULT false,
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
+```
+
 ### Governance note (unprompted, because it matters here)
 Property/tenant data is PII, and lease terms carry legal weight. From day one: row-level security on tenant-facing tables, no raw tenant PII in embedding metadata (ticket text can reference a unit number, not a tenant name), and an audit log on any read of tenant contact info. This is cheap to build in now and expensive to retrofit once agencies expect a security questionnaire answered.
 
 ## The one piece I would *not* build yet
 
-**A dedicated, standalone vector database.** `pgvector` inside the existing Postgres instance covers ticket-scale semantic search comfortably up to a few million vectors with acceptable latency for an internal ops tool — and it means zero new infrastructure, zero new failure mode, and one connection string for the whole team to reason about.
+**The dedicated vector-database migration.** Two concrete triggers define when that project becomes worth doing, and neither has fired: (a) vector query volume/QPS measurably competing with transactional Postgres load, or (b) the corpus growing past the range where `pgvector`'s HNSW/IVFFlat indexes stay fast (rule of thumb: tens of millions of vectors, or sub-50ms latency at high concurrent QPS).
 
-I'd revisit this when either (a) vector query volume/QPS starts measurably competing with transactional Postgres load, or (b) the corpus grows past the range where `pgvector`'s HNSW/IVFFlat indexes stay fast (rule of thumb: tens of millions of vectors, or sub-50ms latency at high concurrent QPS). Until then, the interim workaround — pgvector, watched via the same monitoring as the rest of Postgres — is the pragmatic call for a one-person data team with three months of runway before the next hire.
+Until a trigger fires, `pgvector` inside the existing Postgres instance is the deliberate interim: it covers ticket-scale semantic search comfortably up to a few million vectors, adds zero new infrastructure and zero new failure modes, and is watched by the same monitoring as the rest of Postgres. What's being deferred is not a technology choice but the *migration project* — standing up, operating, and keeping a second stateful system in sync — which would burn weeks of a one-person data team's three-month runway on a problem we don't yet have. And because embeddings are derived data, deferring stays cheap: when a trigger does fire, the move is a re-embed/replay from Postgres, not a data rescue.
 
 ## Cloud pieces deliberately deferred — add only when data volume demands it
 

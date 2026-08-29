@@ -4,11 +4,14 @@ Both symptoms (duplicates, stale results) are silent by nature: nothing
 throws an error, they just slowly degrade what agents see. So the checks
 below are scheduled jobs, not exception handlers.
 
-1. **Duplicate-rate check** (daily)
-   Compare `COUNT(DISTINCT ticket_id)` to `COUNT(*)` in the vector store.
-   Any ratio above 1.0 means something is minting more than one vector per
-   ticket — alert immediately, this should never happen with deterministic
-   IDs. This check would have caught the original bug on day one.
+1. **Vector-duplication check** (daily)
+   Compare `COUNT(*)` to `COUNT(DISTINCT (ticket_id, chunk_index))` in the
+   vector store. The Q1 ingester legitimately writes several vectors per
+   long ticket — one per chunk — so the invariant is one row per
+   `(ticket_id, chunk_index)`, not one per ticket. Any ratio above 1.0
+   means something is minting more than one vector per chunk — alert
+   immediately, this should never happen with deterministic IDs. This
+   check would have caught the original bug on day one.
 
 2. **Stale-hit check** (daily)
    Sample N tickets marked `resolved = true` in the source-of-truth
@@ -17,10 +20,12 @@ below are scheduled jobs, not exception handlers.
    ticket_ids so it's a two-minute fix, not a client-reported ticket.
 
 3. **Idempotency test** (CI, on every change to the ingestion path)
-   Ingest the same synthetic ticket twice, assert exactly one vector row
-   exists afterward with the same ID both times. Cheap, fast, and turns
-   this specific regression class into something that fails a PR instead
-   of shipping to production.
+   Ingest the same synthetic ticket twice — once long (multi-chunk), then
+   re-ingest it shorter — and assert exactly one row per
+   `(ticket_id, chunk_index)` remains, with no orphaned higher-index
+   chunks surviving the second ingest. Cheap, fast, and turns this
+   regression class (duplicates *and* orphans) into something that fails
+   a PR instead of shipping to production.
 
 4. **Freshness lag** (daily)
    Track the gap between a ticket's `updated_at` in Postgres and its

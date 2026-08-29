@@ -22,7 +22,9 @@ Decision notes (asked for in the brief):
   a random uuid4(). Re-ingesting the same ticket (an edit, a status
   change) overwrites its existing vectors instead of creating new ones
   next to them. This is the fix that Q2 needed retrofitted — here it's
-  built in from the start.
+  built in from the start. Per-index IDs alone don't cover an edit that
+  *shrinks* a ticket's chunk count, so ingestion also deletes the
+  ticket's existing vectors before upserting — see ingest_ticket().
 """
 
 import hashlib
@@ -71,6 +73,13 @@ def ingest_ticket(
     now = datetime.now(timezone.utc).isoformat()
     chunks = chunk_text(text)
 
+    # Delete-before-upsert: per-index IDs overwrite chunks 0..n-1, but if an
+    # edit shrank the ticket from 3 chunks to 1, chunks 1-2 from the previous
+    # ingest would survive as orphaned, still-retrievable text. Clearing the
+    # ticket's vectors first makes re-ingestion idempotent as a whole, not
+    # just per chunk index.
+    vector_db.delete(filter={"ticket_id": ticket_id})
+
     for i, chunk in enumerate(chunks):
         embedding = get_embedding(chunk)
         vector_db.upsert(
@@ -87,3 +96,39 @@ def ingest_ticket(
             },
         )
     return len(chunks)
+
+
+class InMemoryVectorDB:
+    """Minimal in-memory stand-in for the vector store client so this file
+    runs end to end with no external services. Mirrors the interface the
+    real (pgvector-backed) client is expected to expose: upsert + delete."""
+
+    def __init__(self):
+        self.rows: dict[str, dict] = {}
+
+    def upsert(self, id: str, vector: list[float], metadata: dict) -> None:
+        self.rows[id] = {"vector": vector, "metadata": metadata}
+
+    def delete(self, filter: dict) -> None:
+        self.rows = {
+            rid: row
+            for rid, row in self.rows.items()
+            if any(row["metadata"].get(k) != v for k, v in filter.items())
+        }
+
+
+if __name__ == "__main__":
+    # Self-contained demo: ingest a long ticket (3 chunks), then re-ingest it
+    # much shorter — the assert proves re-ingestion leaves neither orphaned
+    # chunks nor duplicates.
+    def get_embedding(text: str) -> list[float]:  # demo-only fake embedding
+        return [float(len(text) % 7)] * 8
+
+    db = InMemoryVectorDB()
+    first = ingest_ticket(db, "t-1001", "leak under kitchen sink " * 150,
+                          property_id="p-42", lease_id="l-7")
+    second = ingest_ticket(db, "t-1001", "Leak under kitchen sink — fixed.",
+                           property_id="p-42", lease_id="l-7")
+    assert len(db.rows) == second == 1, "re-ingest left orphans or duplicates"
+    print(f"first ingest: {first} chunks; after shorter re-ingest: "
+          f"{len(db.rows)} row — no orphans, no duplicates")
