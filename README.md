@@ -1,5 +1,7 @@
 # Lead Data Engineer Trial Task — Ivy (Fenwick AI)
 
+*Tooling note: Claude Code was consulted while preparing this submission, and reviewed the repo with its skills when asked.*
+
 ## Contents
 
 | File | Answers |

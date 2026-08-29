@@ -26,3 +26,13 @@ below are scheduled jobs, not exception handlers.
    Track the gap between a ticket's `updated_at` in Postgres and its
    `updated_at` in vector metadata. A growing lag means re-ingestion is
    falling behind or silently failing somewhere in the pipeline.
+
+## If scope grows beyond the regression fix
+
+Maturing ticket tracking (ServiceNow-style) would add lifecycle fields — `reported_at`,
+`resolved_at` (superseding the `resolved` boolean), and `duplicate_of` in Postgres — with every change to them logged as an audit trail.
+
+- **Freshness lag (check #4) gets sharper:** `resolved_at` is a true event timestamp, so
+  the check measures actual propagation latency (resolved in Postgres at 10:02 → vector
+  store agrees by 10:07) and can alert on an explicit threshold, instead of watching a
+  vague gap between two `updated_at` copies.

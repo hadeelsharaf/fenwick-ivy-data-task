@@ -50,3 +50,18 @@ Property/tenant data is PII, and lease terms carry legal weight. From day one: r
 **A dedicated, standalone vector database.** `pgvector` inside the existing Postgres instance covers ticket-scale semantic search comfortably up to a few million vectors with acceptable latency for an internal ops tool — and it means zero new infrastructure, zero new failure mode, and one connection string for the whole team to reason about.
 
 I'd revisit this when either (a) vector query volume/QPS starts measurably competing with transactional Postgres load, or (b) the corpus grows past the range where `pgvector`'s HNSW/IVFFlat indexes stay fast (rule of thumb: tens of millions of vectors, or sub-50ms latency at high concurrent QPS). Until then, the interim workaround — pgvector, watched via the same monitoring as the rest of Postgres — is the pragmatic call for a one-person data team with three months of runway before the next hire.
+
+## Cloud pieces deliberately deferred — add only when data volume demands it
+
+There is a well-worn AWS-native lakehouse evolution of this design. None of it goes in on day one: every piece below adds monthly spend and operational surface, and the client's budget is a real constraint, so each earns its way in only when a concrete trigger fires — never speculatively.
+
+| Piece | What it would add | Don't add until |
+|---|---|---|
+| S3 + Iceberg (via Glue) | Immutable raw landing zone for agency exports — replay, audit, rebuildability | Agency count / export volume outgrows "re-request the file"; cheapest item here, so it's the first to justify itself |
+| Athena | SQL over the lake for analytics | Cross-agency reporting measurably strains the operational Postgres |
+| DynamoDB | Single-digit-ms key-value reads | A proven access pattern actually needs that latency — not speculatively |
+| OpenSearch Serverless | Hybrid vector + keyword retrieval | The pgvector revisit triggers above fire |
+| Lake Formation | Centralized lake governance (row/column-level grants, audit) | A lake exists *and* has multiple consumers; until then Postgres RLS covers it |
+| EventBridge / Kinesis | Streaming propagation of `resolved` / `updated_at` into derived indexes | Batch-sync freshness lag becomes visible to agents/users |
+
+The ordering rule is simple: the trigger fires first, the invoice comes second. Until then, one Postgres instance is the whole bill.

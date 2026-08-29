@@ -1,3 +1,5 @@
+# ID scheme: the ID must be a pure function of the ticket's identity so re-ingest overwrites, not duplicates.
+# Search path: asked what property the ID needs (idempotency, not uniqueness/ordering) -> ruled out random uuid4/uuid7 -> natural-key hash (uuid5 would also do).
 """
 Q2 — Fixing the retrieval quality regression.
 
