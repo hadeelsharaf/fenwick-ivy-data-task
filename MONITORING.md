@@ -1,5 +1,12 @@
 # Monitoring — catching this class of bug automatically
 
+> **Q2 deliverables map** — this file covers subpoint 3 (monitoring checks). The rest:
+>
+> 1. **Root causes** (stale results + duplicates) — diagnosed in the docstring of [`ingest_ticket_fixed.py`](ingest_ticket_fixed.py)
+> 2. **Rewrite with comments** — the fixed code in the same file, [`ingest_ticket_fixed.py`](ingest_ticket_fixed.py); the Q1 ingester [`ingest_ticket.py`](ingest_ticket.py) builds the same fixes in from the start (plus chunking)
+> 3. **Monitoring checks** — this file
+> 4. **Slack-style update to the founders** — [`SLACK_UPDATE.md`](SLACK_UPDATE.md)
+
 Both symptoms (duplicates, stale results) are silent by nature: nothing
 throws an error, they just slowly degrade what agents see. So the checks
 below are scheduled jobs, not exception handlers.
