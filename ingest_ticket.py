@@ -111,10 +111,12 @@ if __name__ == "__main__":
         return [float(len(text) % 7)] * 8
 
     db = InMemoryVectorDB()
-    first = ingest_ticket(db, "t-10011", "leak under kitchen sink "*250,
+    # Same ticket_id both times — that's the whole point: the second call must
+    # replace the first ticket's vectors, not sit alongside them.
+    first = ingest_ticket(db, "t-1001", "leak under kitchen sink " * 250,
                           property_id="p-42", lease_id="l-17")
     second = ingest_ticket(db, "t-1001", "Leak under kitchen sink — fixed.",
-                           property_id="p-42", lease_id="l-7")
-    #assert len(db.rows) == second == 1, "re-ingest left orphans or duplicates"
+                           property_id="p-42", lease_id="l-17")
+    assert len(db.rows) == second == 1, "re-ingest left orphans or duplicates"
     print(f"first ingest: {first} chunks; after shorter re-ingest: "
-          f"{len(db.rows)} row — no orphans, no duplicates")
+          f"{len(db.rows)} row - no orphans, no duplicates")
