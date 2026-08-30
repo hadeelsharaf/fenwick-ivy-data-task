@@ -75,6 +75,65 @@ CREATE TABLE ticket_embeddings (
 CREATE INDEX ON ticket_embeddings USING hnsw (embedding vector_cosine_ops);
 ```
 
+### Ticket ingestion — chunking and metadata strategy
+
+Implemented in `ingest_ticket.py`. Both decisions below are driven by one
+observation about the corpus: **a maintenance ticket is not a document.** The
+median ticket is two or three sentences written by a busy agent or a tenant
+("leak under kitchen sink, tenant reports water on the floor since Tuesday"),
+not a 40-page lease. Strategies borrowed from document-RAG actively hurt here.
+
+#### Chunking
+
+| Decision | Choice | Why |
+|---|---|---|
+| Split short tickets? | **No** — text under the threshold passes through as a single chunk | A 40-word ticket already *is* one coherent semantic unit. Splitting it produces fragments that each embed to a weaker, noisier vector than the whole, and inflates the row count for nothing. Chunking is a remedy for text too long to embed faithfully; applied to short text it only subtracts signal. |
+| Split unit | **Words**, sliding window (`max_words=250`, `overlap_words=40`) | Words approximate tokens closely enough for the length regime here without pulling in a tokenizer dependency, and they never split mid-word the way a character window does. |
+| Window size | **250 words** (~330 tokens) | Far inside any current embedding model's context, so the limit is never the binding constraint. The real constraint is *dilution*: one vector averaged over too much text matches everything weakly. 250 words keeps a chunk to roughly one topic. |
+| Overlap | **40 words** (~16%) | The failure mode without overlap is a boundary landing mid-sentence and cutting a symptom away from its cause ("...water damage spreading to the // unit below"). Overlap means any given sentence survives intact in at least one chunk. 16% buys that cheaply; higher overlap mostly buys near-duplicate vectors that crowd out real results in the top-k. |
+
+**What would change this:** if ticket text starts carrying appended
+correspondence threads or contractor reports (i.e. the corpus stops looking
+like short tickets), the right move is structural chunking — split on message
+or section boundaries — not a bigger word window. The word-window approach is
+correct *for this corpus*, and is deliberately the simplest thing that is.
+
+#### Metadata
+
+Every chunk carries the fields below. None is incidental — each exists because
+a specific query or failure mode needs it:
+
+| Field | Why it's on the chunk |
+|---|---|
+| `ticket_id` | The join key back to `maintenance_tickets`, and the handle that makes re-ingestion idempotent (delete-by-ticket before upsert). Without it a vector is an orphan — retrievable but not explainable. |
+| `property_id` | Lets retrieval scope to one property before ranking, and is the join key for the lease-expiry query in `similar_tickets_query.sql`. The most common real question is "has *this* property had this problem before", which is a filter, not a similarity. |
+| `lease_id` (nullable) | Connects a ticket to lease terms — who was responsible, was it in-tenancy. Nullable on purpose: common-area and between-tenancy tickets legitimately map to no lease, and forcing one would mean inventing data. |
+| `chunk_index` | Reconstruct ordering when several chunks of one ticket are retrieved, and half of the deterministic vector ID. |
+| `text` | The chunk itself, stored alongside the vector so retrieval returns readable evidence in one hop rather than a second round-trip to Postgres per hit. |
+| `resolved` | The fix for the Q2 regression. A vector store has no idea a ticket got closed later; without a status field on the chunk, retrieval has nothing to filter on and resolved tickets surface forever. See [`ingest_ticket_fixed.py`](https://github.com/hadeelsharaf/fenwick-ivy-data-fix-monitor/blob/main/ingest_ticket_fixed.py) in the Q2 repo. |
+| `updated_at` | Freshness. Lets retrieval prefer recent context, and gives monitoring something to assert against (see [`MONITORING.md`](https://github.com/hadeelsharaf/fenwick-ivy-data-fix-monitor/blob/main/MONITORING.md) in the Q2 repo) — a chunk whose `updated_at` predates its ticket's is a sync bug, detectable as a query. |
+
+**Deliberately *not* in metadata: tenant names and contact details.** Embedding
+metadata is the least governed copy of the data — it gets denormalized, cached,
+and shipped into prompts. Keeping PII out of it by construction is why the
+governance note below stays cheap to honor. Unit numbers are fine; people's
+names are not.
+
+#### Vector IDs and idempotency
+
+The vector ID is `sha256(ticket_id:chunk_index)` — a pure function of the
+ticket's identity, never a random `uuid4()`. Same ticket, same chunk, same row,
+so re-ingesting after an edit, a status change, or a retried timeout
+**overwrites** instead of quietly accumulating near-duplicate vectors that then
+compete with each other in the top-k. This is [the Q2 bug](https://github.com/hadeelsharaf/fenwick-ivy-data-fix-monitor), prevented by
+construction rather than patched later.
+
+Per-index IDs alone aren't sufficient, though: if an edit shrinks a ticket from
+three chunks to one, chunks 1 and 2 from the previous ingest overwrite nothing
+and survive as orphans — still indexed, still retrievable, now stale. So
+ingestion deletes the ticket's existing vectors *before* upserting. That makes
+re-ingestion idempotent as a whole, not merely per chunk index.
+
 ### Governance note (unprompted, because it matters here)
 Property/tenant data is PII, and lease terms carry legal weight. From day one: row-level security on tenant-facing tables, no raw tenant PII in embedding metadata (ticket text can reference a unit number, not a tenant name), and an audit log on any read of tenant contact info. This is cheap to build in now and expensive to retrofit once agencies expect a security questionnaire answered.
 

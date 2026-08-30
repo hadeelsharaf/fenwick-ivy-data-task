@@ -1,0 +1,11 @@
+# Runtime dependencies for ingest_ticket.py: none.
+#
+# The ingestion function uses only the standard library (hashlib, datetime) and
+# ships an in-memory vector store + fake embeddings, so `python ingest_ticket.py`
+# runs end to end with no external services. Requires Python 3.10+ for the
+# `list[float]` / `str | None` type syntax.
+#
+# For a production swap-in, this is where the real providers would go, e.g.:
+#   openai>=1.0          # get_embedding()
+#   psycopg[binary]>=3.1 # pgvector-backed vector_db client
+#   pgvector>=0.2        # vector type adapter for the ticket_embeddings table

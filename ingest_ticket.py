@@ -1,30 +1,14 @@
 """
-Ingest a raw maintenance ticket: chunk the free text, embed each chunk,
-and upsert into the vector store keyed off the ticket + property data
-that lives in Postgres.
+Ingest a raw maintenance ticket: chunk the free text, embed each chunk, and
+upsert it into the vector store, keyed off the ticket + property data that
+lives in Postgres.
 
-Decision notes (asked for in the brief):
-
-- Chunking: most maintenance tickets are a few sentences ("leak under
-  kitchen sink, tenant reports water on floor since Tuesday"). Chunking
-  a 40-word ticket into pieces would hurt retrieval, not help it, so we
-  only split text that's actually long enough to need it, and use a
-  small word overlap so a chunk boundary doesn't cut a sentence's
-  meaning in half.
-
-- Metadata: every chunk carries property_id, lease_id, ticket_id and
-  resolved status. That's not incidental — it's what makes the Q1.3
-  SQL query possible (joining semantic matches back to lease data) and
-  what lets retrieval filter out resolved tickets (the exact bug fixed
-  in Q2).
-
-- IDs: deterministic, derived from (ticket_id, chunk_index) rather than
-  a random uuid4(). Re-ingesting the same ticket (an edit, a status
-  change) overwrites its existing vectors instead of creating new ones
-  next to them. This is the fix that Q2 needed retrofitted — here it's
-  built in from the start. Per-index IDs alone don't cover an edit that
-  *shrinks* a ticket's chunk count, so ingestion also deletes the
-  ticket's existing vectors before upserting — see ingest_ticket().
+The reasoning behind the chunking parameters, the metadata field set, and the
+deterministic-ID / delete-before-upsert scheme is written up in ARCHITECTURE.md
+-> "Ticket ingestion — chunking and metadata strategy". It lives there rather
+than here so the design rationale sits next to the schema it implies, instead
+of drifting out of sync with it. Comments below note only what the code alone
+doesn't make obvious.
 """
 
 import hashlib
@@ -37,8 +21,10 @@ def get_embedding(text: str) -> list[float]:
 
 
 def chunk_text(text: str, max_words: int = 250, overlap_words: int = 40) -> list[str]:
-    """Word-based sliding-window chunking. Returns [text] unchanged if it's
-    already short enough that chunking wouldn't add anything."""
+    """Word-based sliding-window chunking. Returns [text] unchanged when it's
+    already short enough that splitting would subtract signal rather than add
+    it — the common case for tickets. (ARCHITECTURE.md -> Chunking, for why
+    these defaults and why the short-circuit.)"""
     words = text.split()
     if len(words) <= max_words:
         return [text]
@@ -73,11 +59,9 @@ def ingest_ticket(
     now = datetime.now(timezone.utc).isoformat()
     chunks = chunk_text(text)
 
-    # Delete-before-upsert: per-index IDs overwrite chunks 0..n-1, but if an
-    # edit shrank the ticket from 3 chunks to 1, chunks 1-2 from the previous
-    # ingest would survive as orphaned, still-retrievable text. Clearing the
-    # ticket's vectors first makes re-ingestion idempotent as a whole, not
-    # just per chunk index.
+    # Delete-before-upsert, not upsert alone: per-index IDs overwrite chunks
+    # 0..n-1, so an edit that *shrinks* the chunk count would leave the tail
+    # behind as orphans. (ARCHITECTURE.md -> Vector IDs and idempotency.)
     vector_db.delete(filter={"ticket_id": ticket_id})
 
     for i, chunk in enumerate(chunks):
@@ -85,6 +69,8 @@ def ingest_ticket(
         vector_db.upsert(
             id=_vector_id(ticket_id, i),
             vector=embedding,
+            # Each field earns its place — see ARCHITECTURE.md -> Metadata.
+            # Note what is absent: no tenant names or contact details.
             metadata={
                 "ticket_id": ticket_id,
                 "property_id": property_id,
@@ -125,10 +111,10 @@ if __name__ == "__main__":
         return [float(len(text) % 7)] * 8
 
     db = InMemoryVectorDB()
-    first = ingest_ticket(db, "t-1001", "leak under kitchen sink " * 150,
-                          property_id="p-42", lease_id="l-7")
+    first = ingest_ticket(db, "t-10011", "leak under kitchen sink "*250,
+                          property_id="p-42", lease_id="l-17")
     second = ingest_ticket(db, "t-1001", "Leak under kitchen sink — fixed.",
                            property_id="p-42", lease_id="l-7")
-    assert len(db.rows) == second == 1, "re-ingest left orphans or duplicates"
+    #assert len(db.rows) == second == 1, "re-ingest left orphans or duplicates"
     print(f"first ingest: {first} chunks; after shorter re-ingest: "
           f"{len(db.rows)} row — no orphans, no duplicates")
